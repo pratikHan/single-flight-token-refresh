@@ -1,0 +1,8 @@
+/// Errors thrown by ``AuthCoordinator``.
+public enum AuthError: Error, Equatable, Sendable {
+    /// There is no session: the user never logged in or has logged out.
+    case notAuthenticated
+    /// The session ended (logout, a new login, or no refresh token) while the
+    /// caller was waiting for a token.
+    case sessionExpired
+}
