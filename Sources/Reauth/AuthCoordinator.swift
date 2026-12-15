@@ -26,6 +26,7 @@ public actor AuthCoordinator {
     /// Store writes run one after another, in the order the actor decided on
     /// them, so a slow save can never land after a later clear.
     private var lastStoreWrite: Task<Void, Never>?
+    private var subscribers: [UUID: AsyncStream<AuthEvent>.Continuation] = [:]
 
     /// Number of refreshes started.
     public private(set) var refreshCount = 0
@@ -87,22 +88,61 @@ public actor AuthCoordinator {
         cancelRefresh()
         lastSessionID += 1
         state = .authenticated(tokens, session: lastSessionID)
+        emit(.loggedIn, "Logged in: \(tokens)")
         await persist { try await $0.save(tokens) }
     }
 
     /// Ends the session and clears the store. Waiters of an in-flight refresh
     /// get ``AuthError/sessionExpired``.
     public func logout() async {
-        cancelRefresh()
-        state = .unauthenticated
+        await endSession(.loggedOut)
+    }
+
+    /// Moves to `.unauthenticated`, clears the store, and emits `event` once.
+    /// Waiters of an in-flight refresh get ``AuthError/sessionExpired``.
+    private func endSession(_ event: AuthEvent) async {
+        if case .unauthenticated = state {
+            // Already ended: no second event (FR-13), but make sure the store is empty.
+        } else {
+            // When called from the refresh task itself this cancels that task,
+            // which is harmless: it is about to throw `sessionExpired` anyway.
+            cancelRefresh()
+            state = .unauthenticated
+            emit(event, event == .loggedOut ? "Logged out" : "Session expired")
+        }
         await persist { try await $0.clear() }
+    }
+
+    // MARK: - Events
+
+    /// A new stream of session events. Each call returns an independent
+    /// stream, so several parts of the app can listen at once.
+    public func events() -> AsyncStream<AuthEvent> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream.makeStream(of: AuthEvent.self, bufferingPolicy: .bufferingNewest(100))
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeSubscriber(id) }
+        }
+        subscribers[id] = continuation
+        return stream
+    }
+
+    private func removeSubscriber(_ id: UUID) {
+        subscribers[id] = nil
+    }
+
+    private func emit(_ event: AuthEvent, _ message: String) {
+        configuration.log?(message)
+        for subscriber in subscribers.values {
+            subscriber.yield(event)
+        }
     }
 
     // MARK: - Refresh
 
     private func refresh(from tokens: Tokens, session: UInt64) async throws -> String {
         guard let refreshToken = tokens.refreshToken else {
-            await logout()
+            await endSession(.sessionExpired)
             throw AuthError.sessionExpired
         }
         // No `await` between reading the state and setting `.refreshing`, so no
@@ -121,32 +161,73 @@ public actor AuthCoordinator {
     /// Runs inside the shared refresh task; its result (or error) is what
     /// every waiter receives.
     private func performRefresh(using refreshToken: String, from old: Tokens, session: UInt64) async throws -> Tokens {
-        let result: Result<Tokens, Error>
-        do {
-            result = .success(try await refresher.refresh(refreshToken))
-        } catch {
-            result = .failure(error)
+        emit(.refreshStarted, "Refresh started with refresh token \(Redaction.redact(refreshToken))")
+        var retries = 0
+        while true {
+            let result: Result<Tokens, Error>
+            do {
+                result = .success(try await refreshWithTimeout(refreshToken))
+            } catch {
+                result = .failure(error)
+            }
+
+            // Reentrancy check: logout or login may have run while we were suspended.
+            guard isCurrentRefresh(session) else { throw AuthError.sessionExpired }
+
+            switch result {
+            case .success(let response):
+                let tokens = Tokens(
+                    accessToken: response.accessToken,
+                    refreshToken: response.refreshToken ?? old.refreshToken,
+                    expiresAt: response.expiresAt
+                )
+                state = .authenticated(tokens, session: session)
+                emit(.refreshSucceeded, "Refresh succeeded: \(tokens)")
+                // Save the rotated refresh token before any waiter wakes up.
+                await persist { try await $0.save(tokens) }
+                guard isCurrent(session) else { throw AuthError.sessionExpired }
+                return tokens
+
+            case .failure(let error):
+                let kind = configuration.classifier.classify(error)
+                if kind == .transient, retries < configuration.transientRetries {
+                    let delay = configuration.retryDelay * Double(1 << retries)
+                    retries += 1
+                    configuration.log?("Refresh failed (\(error)); retry \(retries) in \(delay) s")
+                    try? await configuration.clock.sleep(delay)
+                    // Reentrancy check: the session may have ended during the delay.
+                    guard isCurrentRefresh(session) else { throw AuthError.sessionExpired }
+                    continue
+                }
+                emit(.refreshFailed(kind), "Refresh failed (\(kind)): \(error)")
+                switch kind {
+                case .transient:
+                    // Keep the old tokens so the next call can try again.
+                    state = .authenticated(old, session: session)
+                    throw error
+                case .terminal:
+                    await endSession(.sessionExpired)
+                    throw AuthError.sessionExpired
+                }
+            }
         }
+    }
 
-        // Reentrancy check: logout or login may have run while we were suspended.
-        guard isCurrentRefresh(session) else { throw AuthError.sessionExpired }
-
-        switch result {
-        case .success(let response):
-            let tokens = Tokens(
-                accessToken: response.accessToken,
-                refreshToken: response.refreshToken ?? old.refreshToken,
-                expiresAt: response.expiresAt
-            )
-            state = .authenticated(tokens, session: session)
-            // Save the rotated refresh token before any waiter wakes up.
-            await persist { try await $0.save(tokens) }
-            guard isCurrent(session) else { throw AuthError.sessionExpired }
-            return tokens
-        case .failure(let error):
-            // Keep the old tokens so the next call can try again.
-            state = .authenticated(old, session: session)
-            throw error
+    /// Calls the refresher, giving up after ``AuthConfiguration/refreshTimeout``.
+    /// Whichever finishes first wins and the other is cancelled.
+    private nonisolated func refreshWithTimeout(_ refreshToken: String) async throws -> Tokens {
+        let (refresher, clock) = (refresher, configuration.clock)
+        guard let timeout = configuration.refreshTimeout else {
+            return try await refresher.refresh(refreshToken)
+        }
+        return try await withThrowingTaskGroup(of: Tokens.self) { group in
+            group.addTask { try await refresher.refresh(refreshToken) }
+            group.addTask {
+                try await clock.sleep(timeout)
+                throw AuthError.refreshTimedOut
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
         }
     }
 
@@ -208,13 +289,17 @@ public actor AuthCoordinator {
 
     /// Queues a store write behind the previous one and waits for it.
     ///
-    /// Failures are ignored: the in-memory state is still correct, and the
-    /// next save writes the latest tokens again.
+    /// Failures are only logged: the in-memory state is still correct, and
+    /// the next save writes the latest tokens again.
     private func persist(_ write: @escaping @Sendable (any TokenStore) async throws -> Void) async {
         let previous = lastStoreWrite
-        let task = Task { [store] in
+        let task = Task { [store, log = configuration.log] in
             await previous?.value
-            try? await write(store)
+            do {
+                try await write(store)
+            } catch {
+                log?("Token store write failed: \(error)")
+            }
         }
         lastStoreWrite = task
         await task.value

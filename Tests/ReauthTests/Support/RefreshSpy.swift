@@ -10,8 +10,8 @@ actor RefreshSpy {
 
     private(set) var receivedRefreshTokens: [String] = []
     private var isHeld: Bool
-    private var held: [CheckedContinuation<Void, Never>] = []
-    private var failNext = false
+    private var held: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var upcomingErrors: [any Error] = []
     private var rotates = true
     private let rejectsReuse: Bool
 
@@ -24,39 +24,48 @@ actor RefreshSpy {
 
     var callCount: Int { receivedRefreshTokens.count }
 
-    nonisolated var refresher: Refresher {
-        Refresher { try await self.refresh($0) }
-    }
-
     /// Refresh tokens that were sent more than once.
     var reusedRefreshTokens: [String] {
         Dictionary(grouping: receivedRefreshTokens, by: { $0 }).filter { $0.value.count > 1 }.map(\.key)
     }
 
+    nonisolated var refresher: Refresher {
+        Refresher { try await self.refresh($0) }
+    }
+
     func refresh(_ refreshToken: String) async throws -> Tokens {
         let isReuse = receivedRefreshTokens.contains(refreshToken)
         receivedRefreshTokens.append(refreshToken)
-        if rejectsReuse && isReuse { throw InvalidGrant() }
         let n = receivedRefreshTokens.count
         if isHeld {
-            await withCheckedContinuation { held.append($0) }
+            // Like a real network call, a held refresh stops when cancelled.
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { held[id] = $0 }
+            } onCancel: {
+                Task { await self.resume(id) }
+            }
         }
         try Task.checkCancellation()
-        if failNext {
-            failNext = false
-            throw Failure()
-        }
+        if rejectsReuse && isReuse { throw InvalidGrant() }
+        if !upcomingErrors.isEmpty { throw upcomingErrors.removeFirst() }
         return Tokens(accessToken: "access-\(n)", refreshToken: rotates ? "refresh-\(n)" : nil, expiresAt: nil)
+    }
+
+    private func resume(_ id: UUID) {
+        held.removeValue(forKey: id)?.resume()
     }
 
     /// Lets held refreshes finish, and stops holding new ones.
     func release() {
         isHeld = false
-        held.forEach { $0.resume() }
+        held.values.forEach { $0.resume() }
         held.removeAll()
     }
 
-    func failNextRefresh() { failNext = true }
+    /// The next refreshes fail with these errors, in order.
+    func fail(with errors: any Error...) { upcomingErrors += errors }
+    func failNextRefresh() { fail(with: Failure()) }
     func stopRotating() { rotates = false }
 
     /// Waits until `count` refreshes have started.
