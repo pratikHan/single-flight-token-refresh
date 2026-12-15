@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import Reauth
 
-@Suite struct AuthCoordinatorTests {
+@Suite(.timeLimit(.minutes(1)))
+struct AuthCoordinatorTests {
     let clock = ManualClock()
     let store: any TokenStore = InMemoryTokenStore()
 
@@ -15,9 +16,9 @@ import Testing
     }
 
     /// Starts a `validToken()` call and waits until it is waiting on a refresh.
-    func startWaiting(_ auth: AuthCoordinator, spy: RefreshSpy) async -> Task<String, Error> {
+    func startWaiting(_ auth: AuthCoordinator, spy: RefreshSpy) async throws -> Task<String, Error> {
         let task = Task { try await auth.validToken() }
-        await spy.waitForCalls(1)
+        try await spy.waitForCalls(1)
         return task
     }
 
@@ -38,6 +39,19 @@ import Testing
 
         #expect(try await makeCoordinator(spy).validToken() == "access-stored")
         #expect(await spy.callCount == 0)
+    }
+
+    @Test func logoutDuringTheFirstLoadIsNotUndoneByTheLoad() async throws {
+        let store = HeldTokenStore(tokens: tokens("stored"))
+        let auth = AuthCoordinator(store: store, refresher: RefreshSpy().refresher, configuration: .init(clock: clock.authClock))
+        let caller = Task { try await auth.validToken() }
+        try await store.waitForLoads(1)
+
+        await auth.logout()
+        await store.release()  // the load returns the tokens it read before the logout
+
+        await #expect(throws: AuthError.notAuthenticated) { try await caller.value(timeout: 10) }
+        await #expect(throws: AuthError.notAuthenticated) { try await auth.validToken() }
     }
 
     @Test func emptyStoreMeansNotAuthenticated() async throws {
@@ -86,11 +100,11 @@ import Testing
         await auth.login(tokens("a", expiresIn: 0))
 
         let callers = (0..<20).map { _ in Task { try await auth.validToken() } }
-        await spy.waitForCalls(1)
+        try await spy.waitForCalls(1)
         await spy.release()
 
         for caller in callers {
-            #expect(try await caller.value == "access-1")
+            #expect(try await caller.value(timeout: 10) == "access-1")
         }
         #expect(await spy.callCount == 1)
         #expect(await auth.refreshCount == 1)
@@ -140,12 +154,12 @@ import Testing
         let spy = RefreshSpy(held: true)
         let auth = makeCoordinator(spy)
         await auth.login(tokens("a", expiresIn: 0))
-        let waiter = await startWaiting(auth, spy: spy)
+        let waiter = try await startWaiting(auth, spy: spy)
 
         await auth.logout()
         await spy.release()
 
-        await #expect(throws: AuthError.sessionExpired) { try await waiter.value }
+        await #expect(throws: AuthError.sessionExpired) { try await waiter.value(timeout: 10) }
         #expect(try await store.load() == nil)
         await #expect(throws: AuthError.notAuthenticated) { try await auth.validToken() }
     }
@@ -154,12 +168,12 @@ import Testing
         let spy = RefreshSpy(held: true)
         let auth = makeCoordinator(spy)
         await auth.login(tokens("userA", expiresIn: 0))
-        let waiter = await startWaiting(auth, spy: spy)
+        let waiter = try await startWaiting(auth, spy: spy)
 
         await auth.login(tokens("userB"))
         await spy.release()
 
-        await #expect(throws: AuthError.sessionExpired) { try await waiter.value }
+        await #expect(throws: AuthError.sessionExpired) { try await waiter.value(timeout: 10) }
         #expect(try await auth.validToken() == "access-userB")
         #expect(try await store.load() == tokens("userB"))
     }
@@ -170,15 +184,15 @@ import Testing
         let spy = RefreshSpy(held: true)
         let auth = makeCoordinator(spy)
         await auth.login(tokens("a", expiresIn: 0))
-        let starter = await startWaiting(auth, spy: spy)
+        let starter = try await startWaiting(auth, spy: spy)
         let other = Task { try await auth.validToken() }
-        while await auth.coalescedCount < 1 { await Task.yield() }
+        try await waitUntil { await auth.coalescedCount >= 1 }
 
         starter.cancel()  // the caller that started the refresh gives up
-        await #expect(throws: CancellationError.self) { try await starter.value }
+        await #expect(throws: CancellationError.self) { try await starter.value(timeout: 10) }
 
         await spy.release()
-        #expect(try await other.value == "access-1")
+        #expect(try await other.value(timeout: 10) == "access-1")
         #expect(await spy.callCount == 1)
     }
 }
