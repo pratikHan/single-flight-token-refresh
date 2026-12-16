@@ -97,3 +97,28 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
 }
+
+extension URLRequest {
+    /// The body as the server received it. `URLSession` hands a `URLProtocol`
+    /// the body as a stream, not as `httpBody`.
+    var receivedBody: Data {
+        if let httpBody { return httpBody }
+        guard let stream = httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+
+    /// The `application/x-www-form-urlencoded` body as a dictionary.
+    var formFields: [String: String] {
+        let pairs = String(decoding: receivedBody, as: UTF8.self).split(separator: "&").map { pair in
+            pair.split(separator: "=", maxSplits: 1).map { String($0).removingPercentEncoding ?? "" }
+        }
+        return Dictionary(uniqueKeysWithValues: pairs.map { ($0[0], $0.count > 1 ? $0[1] : "") })
+    }
+}
