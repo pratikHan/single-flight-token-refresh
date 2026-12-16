@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Reauth
+import ReauthTestSupport
 
 @Suite(.timeLimit(.minutes(1)))
 struct OAuth2Tests {
@@ -45,7 +46,7 @@ struct OAuth2Tests {
 
     @Test func formEncodingEscapesEverythingButUnreservedCharacters() {
         let body = TokenEndpoint.formEncode(["b": "a+b c/=&é", "a": "A-z_0.9~"])
-        #expect(String(decoding: body, as: UTF8.self) == "a=A-z_0.9~&b=a%2Bb%20c%2F%3D%26%C3%A9")
+        #expect(body == "a=A-z_0.9~&b=a%2Bb%20c%2F%3D%26%C3%A9")
     }
 
     // MARK: Response

@@ -17,8 +17,9 @@ let package = Package(
     targets: [
         .target(name: "Reauth"),
         .target(name: "ReauthPKCE", dependencies: ["Reauth"]),
-        .testTarget(name: "ReauthTests", dependencies: ["Reauth"]),
-        .testTarget(name: "ReauthPKCETests", dependencies: ["ReauthPKCE"]),
+        .target(name: "ReauthTestSupport", path: "Tests/ReauthTestSupport"),
+        .testTarget(name: "ReauthTests", dependencies: ["Reauth", "ReauthTestSupport"]),
+        .testTarget(name: "ReauthPKCETests", dependencies: ["ReauthPKCE", "ReauthTestSupport"]),
     ],
     swiftLanguageModes: [.v6]
 )

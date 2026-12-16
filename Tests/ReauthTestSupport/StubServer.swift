@@ -3,28 +3,28 @@ import Foundation
 /// A fake HTTP server for one test. Requests to `https://<id>.api.test` and
 /// `https://<id>.other.test` reach `handler` through ``StubURLProtocol``, so
 /// tests running in parallel each talk to their own server.
-final class StubServer: @unchecked Sendable {
-    struct Response {
-        var status = 200
-        var headers: [String: String] = [:]
-        var body = Data()
+package final class StubServer: @unchecked Sendable {
+    package struct Response {
+        package var status = 200
+        package var headers: [String: String] = [:]
+        package var body = Data()
     }
 
-    typealias Handler = @Sendable (URLRequest) -> Response
+    package typealias Handler = @Sendable (URLRequest) -> Response
 
-    let id = UUID().uuidString.lowercased()
-    var apiHost: String { "\(id).api.test" }
-    var otherHost: String { "\(id).other.test" }
-    func url(_ host: String, _ path: String = "/", scheme: String = "https") -> URL {
+    package let id = UUID().uuidString.lowercased()
+    package var apiHost: String { "\(id).api.test" }
+    package var otherHost: String { "\(id).other.test" }
+    package func url(_ host: String, _ path: String = "/", scheme: String = "https") -> URL {
         URL(string: "\(scheme)://\(host)\(path)")!
     }
 
-    let session: URLSession
+    package let session: URLSession
     private let lock = NSLock()
     private var handler: Handler
     private var received: [URLRequest] = []
 
-    init(_ handler: @escaping Handler = { _ in Response() }) {
+    package init(_ handler: @escaping Handler = { _ in Response() }) {
         self.handler = handler
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubURLProtocol.self]
@@ -35,11 +35,11 @@ final class StubServer: @unchecked Sendable {
     deinit { StubURLProtocol.unregister(id) }
 
     /// Every request the server received, in order.
-    var requests: [URLRequest] { lock.withLock { received } }
+    package var requests: [URLRequest] { lock.withLock { received } }
     /// The `Authorization` header of each request (`nil` when absent).
-    var authorizations: [String?] { requests.map { $0.value(forHTTPHeaderField: "Authorization") } }
+    package var authorizations: [String?] { requests.map { $0.value(forHTTPHeaderField: "Authorization") } }
 
-    func respond(with handler: @escaping Handler) { lock.withLock { self.handler = handler } }
+    package func respond(with handler: @escaping Handler) { lock.withLock { self.handler = handler } }
 
     fileprivate func handle(_ request: URLRequest) -> Response {
         lock.withLock {
@@ -50,17 +50,17 @@ final class StubServer: @unchecked Sendable {
 }
 
 extension StubServer.Response {
-    static func status(_ status: Int, headers: [String: String] = [:], _ body: String = "") -> Self {
+    package static func status(_ status: Int, headers: [String: String] = [:], _ body: String = "") -> Self {
         Self(status: status, headers: headers, body: Data(body.utf8))
     }
 
-    static func redirect(to url: URL) -> Self {
+    package static func redirect(to url: URL) -> Self {
         Self(status: 302, headers: ["Location": url.absoluteString])
     }
 }
 
 /// Routes requests to the ``StubServer`` named by the first label of the host.
-final class StubURLProtocol: URLProtocol, @unchecked Sendable {
+package final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var servers: [String: StubServer] = [:]
 
@@ -72,11 +72,11 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         return lock.withLock { servers[String(id)] }
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    package override class func canInit(with request: URLRequest) -> Bool { true }
+    package override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    package override func stopLoading() {}
 
-    override func startLoading() {
+    package override func startLoading() {
         guard let server = Self.server(for: request) else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
@@ -101,7 +101,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
 extension URLRequest {
     /// The body as the server received it. `URLSession` hands a `URLProtocol`
     /// the body as a stream, not as `httpBody`.
-    var receivedBody: Data {
+    package var receivedBody: Data {
         if let httpBody { return httpBody }
         guard let stream = httpBodyStream else { return Data() }
         stream.open()
@@ -115,7 +115,7 @@ extension URLRequest {
     }
 
     /// The `application/x-www-form-urlencoded` body as a dictionary.
-    var formFields: [String: String] {
+    package var formFields: [String: String] {
         let pairs = String(decoding: receivedBody, as: UTF8.self).split(separator: "&").map { pair in
             pair.split(separator: "=", maxSplits: 1).map { String($0).removingPercentEncoding ?? "" }
         }

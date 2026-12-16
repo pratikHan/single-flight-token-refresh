@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Reauth
+import ReauthTestSupport
 
 @Suite(.timeLimit(.minutes(1)))
 struct AuthenticatedSessionTests {

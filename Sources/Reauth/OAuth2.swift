@@ -39,33 +39,40 @@ package enum TokenEndpoint {
         session: URLSession,
         clock: AuthClock
     ) async throws -> Tokens {
+        // `expires_in` counts from when the server answered, which is after
+        // the request was sent, so the send time errs on the safe side.
+        let sentAt = clock.now()
+        let (data, response) = try await session.data(for: makeRequest(url: url, parameters: parameters))
+        return try decodeTokens(data, response, receivedAt: sentAt)
+    }
+
+    package static func makeRequest(url: URL, parameters: [String: String]) -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = formEncode(parameters)
+        request.httpBody = Data(formEncode(parameters).utf8)
+        return request
+    }
 
-        // `expires_in` counts from when the server answered, which is after
-        // the request was sent, so the send time errs on the safe side.
-        let sentAt = clock.now()
-        let (data, response) = try await session.data(for: request)
+    /// Error responses are thrown as ``TokenEndpointError``.
+    package static func decodeTokens(_ data: Data, _ response: URLResponse, receivedAt: Date) throws -> Tokens {
         guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-
         guard (200..<300).contains(response.statusCode) else {
             let body = try? JSONDecoder().decode(ErrorResponse.self, from: data)
             throw TokenEndpointError(statusCode: response.statusCode, code: body?.error, message: body?.error_description)
         }
         let body = try JSONDecoder().decode(TokenResponse.self, from: data)
-        return Tokens(accessToken: body.access_token, refreshToken: body.refresh_token, expiresIn: body.expires_in, receivedAt: sentAt)
+        return Tokens(accessToken: body.access_token, refreshToken: body.refresh_token, expiresIn: body.expires_in, receivedAt: receivedAt)
     }
 
-    /// `application/x-www-form-urlencoded`, with keys sorted so the body is
-    /// predictable. Everything except RFC 3986 unreserved characters is escaped.
-    static func formEncode(_ parameters: [String: String]) -> Data {
+    /// `application/x-www-form-urlencoded` (also used for URL queries), with
+    /// keys sorted so the result is predictable. Everything except RFC 3986
+    /// unreserved characters is escaped.
+    package static func formEncode(_ parameters: [String: String]) -> String {
         let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         let escape = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "" }
-        let pairs = parameters.sorted { $0.key < $1.key }.map { "\(escape($0.key))=\(escape($0.value))" }
-        return Data(pairs.joined(separator: "&").utf8)
+        return parameters.sorted { $0.key < $1.key }.map { "\(escape($0.key))=\(escape($0.value))" }.joined(separator: "&")
     }
 
     private struct TokenResponse: Decodable {
