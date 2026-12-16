@@ -7,4 +7,7 @@ public enum AuthError: Error, Equatable, Sendable {
     case sessionExpired
     /// The refresh took longer than ``AuthConfiguration/refreshTimeout``.
     case refreshTimedOut
+    /// ``AuthenticatedSession`` refreshed after the server rejected the token,
+    /// and the server rejected the new token too.
+    case unauthorized
 }
