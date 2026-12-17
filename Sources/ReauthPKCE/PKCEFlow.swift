@@ -107,7 +107,7 @@ public struct PKCEFlow: Sendable {
     /// for tokens.
     ///
     /// - Throws: a ``PKCEError`` for a bad redirect (before any network
-    ///   call), or ``Reauth/TokenEndpointError`` if the exchange fails.
+    ///   call), or `TokenEndpointError` if the exchange fails.
     public func tokens(fromCallback callbackURL: URL) async throws -> Tokens {
         let code = try authorizationCode(from: callbackURL)
         let sentAt = configuration.clock.now()

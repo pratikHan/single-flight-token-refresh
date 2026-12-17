@@ -8,9 +8,13 @@ extension Refresher {
     /// ``FailureClassifier`` logs the user out on `invalid_grant`.
     ///
     /// - Parameters:
+    ///   - tokenURL: the token endpoint.
+    ///   - clientID: the app's OAuth client ID.
     ///   - scopes: sent as `scope` to ask for fewer scopes than the original
     ///     grant. Empty keeps the original scopes.
     ///   - additionalParameters: extra form fields, such as `resource`.
+    ///   - session: sends the token request.
+    ///   - clock: dates the expiry of the new access token.
     public static func oauth2(
         tokenURL: URL,
         clientID: String,

@@ -20,7 +20,9 @@ public struct AuthenticatedSession: Sendable {
     private let unauthorized: UnauthorizedRule
 
     /// - Parameters:
+    ///   - coordinator: provides the tokens and runs the refreshes.
     ///   - authorizedHosts: the only hosts that receive the token.
+    ///   - session: sends the requests.
     ///   - headerName: the header that carries the token.
     ///   - headerValue: formats the header value from the access token.
     ///   - unauthorized: which responses mean the token was rejected.

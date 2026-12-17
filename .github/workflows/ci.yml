@@ -38,3 +38,12 @@ jobs:
             -destination "generic/platform=${{ matrix.platform }}" \
             -skipMacroValidation \
             | xcbeautify --renderer github-actions
+      - name: Build the demo app
+        if: matrix.platform == 'iOS'
+        working-directory: Examples/ReauthDemo.swiftpm
+        run: |
+          xcodebuild build \
+            -scheme ReauthDemo \
+            -destination "generic/platform=iOS Simulator" \
+            -skipMacroValidation \
+            | xcbeautify --renderer github-actions

@@ -35,3 +35,7 @@ import Testing
         #expect(PKCE(verifier: String(repeating: "a", count: length)) != nil)
     }
 }
+
+@Test func pkceVersionMatchesCore() {
+    #expect(ReauthPKCE.version == "0.1.0")
+}

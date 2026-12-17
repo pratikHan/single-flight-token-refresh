@@ -4,9 +4,10 @@ import Reauth
 
 extension PKCEFlow {
     /// Logs in through the system browser sheet (`ASWebAuthenticationSession`)
-    /// and returns the tokens, ready for ``Reauth/AuthCoordinator/login(_:)``.
+    /// and returns the tokens, ready for `AuthCoordinator.login(_:)`.
     ///
     /// - Parameters:
+    ///   - configuration: the server, client and redirect to use.
     ///   - prefersEphemeralSession: don't share cookies with Safari, so the
     ///     user isn't silently signed in again and no consent alert is shown.
     ///   - anchor: the window to show the sheet over. Defaults to the key window.
